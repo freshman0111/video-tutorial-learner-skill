@@ -1,0 +1,12 @@
+# Cache, models, temp videos, and cookies (never commit!)
+.video_learner_cache/
+cookies.txt
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.m4a
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
