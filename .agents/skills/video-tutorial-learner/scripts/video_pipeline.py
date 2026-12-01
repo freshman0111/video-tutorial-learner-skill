@@ -314,6 +314,57 @@ def resolve_inbox_latest(data_dir: Path) -> Path:
     return files[0]
 
 
+def wait_for_inbox_video(data_dir: Path, open_url: str | None = None, timeout: int = 180) -> Path:
+    inbox = data_dir / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    exts = {".mp4", ".mkv", ".webm", ".mov", ".flv", ".m4v"}
+    before = {p.name: p.stat().st_mtime for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in exts}
+
+    if open_url:
+        if os.name == "nt":
+            subprocess.Popen(["cmd", "/c", "start", "", "msedge", open_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            import webbrowser
+            webbrowser.open(open_url)
+
+    deadline = time.time() + max(10, timeout)
+    candidate: Path | None = None
+    last_size = -1
+    stable_ticks = 0
+
+    while time.time() < deadline:
+        # Ignore active Chromium partial downloads
+        partials = [p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in {".crdownload", ".part", ".tmp"}]
+        if not partials:
+            current = [
+                p for p in inbox.iterdir()
+                if p.is_file() and p.suffix.lower() in exts
+                and (p.name not in before or p.stat().st_mtime > before[p.name] + 0.5)
+            ]
+            if current:
+                current.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+                newest = current[0]
+                size = newest.stat().st_size
+                if candidate == newest and size > 0 and size == last_size:
+                    stable_ticks += 1
+                    if stable_ticks >= 2:
+                        return newest
+                else:
+                    candidate = newest
+                    last_size = size
+                    stable_ticks = 0
+        time.sleep(1.0)
+
+    raise RuntimeError(f"Timed out after {timeout}s waiting for a downloaded video in {inbox}.")
+
+
+def cmd_inbox_wait(args: argparse.Namespace, data_dir: Path) -> None:
+    video_path = wait_for_inbox_video(data_dir, open_url=args.open, timeout=args.timeout)
+    args.source = str(video_path)
+    args.inbox = False
+    cmd_fetch(args, data_dir)
+
+
 def cmd_fetch(args: argparse.Namespace, data_dir: Path) -> None:
     if args.inbox:
         source_path = resolve_inbox_latest(data_dir)
@@ -601,6 +652,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--lang", default=None, help="Optional language code (e.g. zh, en). Auto-detect if omitted.")
     p_fetch.add_argument("--max-height", type=int, default=720, help="Max video height to download (default: 720).")
 
+    p_wait = sub.add_parser("inbox-wait", help="Open URL in Edge, watch inbox/ for a new video, and auto-transcribe.")
+    p_wait.add_argument("--open", default=None, help="Optional video URL to open automatically in Microsoft Edge.")
+    p_wait.add_argument("--timeout", type=int, default=180, help="Seconds to wait for the downloaded video (default: 180).")
+    p_wait.add_argument("--job-id", help="Optional custom job ID.")
+    p_wait.add_argument("--model", default="small", help="faster-whisper model size (default: small).")
+    p_wait.add_argument("--lang", default=None, help="Optional language code (e.g. zh, en).")
+    p_wait.add_argument("--browser", default=None, help=argparse.SUPPRESS)
+    p_wait.add_argument("--cookies", default=None, help=argparse.SUPPRESS)
+    p_wait.add_argument("--max-height", type=int, default=720, help=argparse.SUPPRESS)
+
     p_frames = sub.add_parser("frames", help="Extract targeted keyframes at specific timestamps or scene changes.")
     p_frames.add_argument("job_id", help="Job ID returned by fetch.")
     p_frames.add_argument("--timestamps", nargs="+", default=None, help="Timestamps (MM:SS, HH:MM:SS, or seconds).")
@@ -627,6 +688,8 @@ def main() -> int:
     try:
         if args.command == "fetch":
             cmd_fetch(args, data_dir)
+        elif args.command == "inbox-wait":
+            cmd_inbox_wait(args, data_dir)
         elif args.command == "frames":
             cmd_frames(args, data_dir)
         elif args.command == "clean":
