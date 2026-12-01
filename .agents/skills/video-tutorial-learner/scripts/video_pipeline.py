@@ -107,11 +107,13 @@ def find_default_cookies(data_dir: Path, url: str = "") -> Path | None:
         name = c.name.lower()
         if "douyin" in url_lower and "douyin" in name:
             return c
-        if "bilibili" in url_lower and "bilibili" in name:
+        if ("bilibili" in url_lower or "b23.tv" in url_lower) and "bilibili" in name:
             return c
         if ("youtube" in url_lower or "youtu.be" in url_lower) and "youtube" in name:
             return c
-    return candidates[0] if candidates else None
+    if not url_lower:
+        return candidates[0] if candidates else None
+    return None
 
 
 def find_ytdlp_bin(data_dir: Path) -> str | None:
@@ -131,7 +133,7 @@ def download_video(
     max_height: int = 720,
 ) -> tuple[Path, dict]:
     out_tmpl = str(job_dir / "source.%(ext)s")
-    fmt = f"bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
+    fmt = f"bv*[vcodec^=avc][height<={max_height}]+ba/bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
     default_cookies = find_default_cookies(data_dir, url)
     resolved_cookies: str | None = None
     if cookies_file:
@@ -152,11 +154,15 @@ def download_video(
         cmd = [
             ytdlp_bin,
             "--no-playlist",
+            "--force-ipv4",
             "--write-info-json",
             "--merge-output-format", "mp4",
             "-f", fmt,
             "-o", out_tmpl,
         ]
+        # Avoid local proxy SSL EOF issues on domestic Chinese CDNs (Bilibili)
+        if any(dom in url.lower() for dom in ("bilibili.com", "b23.tv")):
+            cmd.extend(["--proxy", "", "--legacy-server-connect"])
         if resolved_cookies:
             cmd.extend(["--cookies", resolved_cookies])
         elif browser:
@@ -238,6 +244,7 @@ def extract_audio(video_path: Path, audio_path: Path) -> None:
 
 def transcribe_audio(
     audio_path: Path,
+    data_dir: Path,
     model_size: str = "small",
     language: str | None = None,
 ) -> tuple[list[dict], dict]:
@@ -259,7 +266,9 @@ def transcribe_audio(
     except Exception:
         pass
 
-    model = WhisperModel(model_size, device=device, compute_type=compute_type)
+    local_model_dir = data_dir / "models" / f"whisper-{model_size}"
+    model_source = str(local_model_dir) if (local_model_dir / "model.bin").exists() else model_size
+    model = WhisperModel(model_source, device=device, compute_type=compute_type)
     segments_iter, info = model.transcribe(
         str(audio_path),
         language=language,
@@ -332,6 +341,7 @@ def cmd_fetch(args: argparse.Namespace, data_dir: Path) -> None:
     extract_audio(video_path, audio_path)
     segments, asr_info = transcribe_audio(
         audio_path,
+        data_dir=data_dir,
         model_size=args.model,
         language=args.lang,
     )
