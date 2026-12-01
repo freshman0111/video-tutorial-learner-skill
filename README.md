@@ -1,60 +1,60 @@
 # Video Tutorial Learner Skill
 
-一个面向 **Antigravity / AI Agent** 的视频教程学习 Skill，采用**粗到精（Coarse-to-Fine）**流水线，让你把 B 站、YouTube、抖音等教学视频链接或本地视频丢给 Agent 时，**既能看懂屏幕里的具体操作，又不狂烧 Token，更不占满 C 盘**。
+一个面向 **Antigravity / AI Agent** 的视频教程学习 Skill，采用**粗到精（Coarse-to-Fine）**流水线：先通过语音转文字定位讲解脉络，再按时间戳精准抽取关键画面核对 UI 操作、配置和代码，在保持低 Token 消耗的同时完整还原视频里的实操步骤。
 
-## 核心工作流
+## 核心功能
 
-1. **下载到工作区缓存（保护 C 盘）**：自动将视频、音频、Whisper 模型权重重定向到工作区下的 `.video_learner_cache/`（例如 D 盘），不往 C 盘写大文件。
-2. **先读带时间戳的语音稿**：用 `faster-whisper` 生成 `transcript.md`（纯文本，极省 Token）。
-3. **按时间戳精准抽帧**：Agent 读完对话稿后，只挑选讲到具体 UI 点击、配置代码、终端命令的那几个时间点，用 `ffmpeg` 精准抽取 3~12 张 `.jpg` 关键帧并查看。
-4. **自动清理大文件**：学完立即删除临时 `.mp4` / `.wav`，只保留轻量笔记和关键截图。
+1. **视频获取与离线转写（`fetch`）**：支持 B 站、YouTube 等在线链接及本地/收件箱视频，通过 `yt-dlp` 与 `faster-whisper` 生成带精确时间戳的 Markdown 字幕稿。
+2. **按需精准抽帧（`frames`）**：Agent 读取字幕稿后锁定关键操作时间点，使用 `ffmpeg` 仅抽取目标帧（支持 `--window` 前后补帧与 `--scene-detect` 画面突变检测）。
+3. **临时文件清理（`clean`）**：学习完成后一键删除大体积临时视频与音频，保留轻量字幕与关键帧截图（本地 `inbox/` 原件默认保留，传 `--delete-inbox` 时一并清理）。
 
 ## 目录结构
 
 ```text
 .
 ├── .agents/skills/video-tutorial-learner/
-│   ├── SKILL.md                   # Antigravity Skill 触发与操作规范
+│   ├── SKILL.md                   # Agent Skill 触发与操作规范
 │   ├── README.md                  # Skill 说明文档
 │   ├── requirements.txt           # Python 依赖 (yt-dlp, faster-whisper)
 │   └── scripts/
-│       └── video_pipeline.py      # fetch / frames / clean / status CLI
-└── .gitignore                     # 自动忽略缓存、模型权重、视频文件与 cookies.txt
+│       └── video_pipeline.py      # fetch / inbox-wait / frames / clean / status CLI
+└── .gitignore
 ```
 
 ## 快速安装
 
 前置条件：Python 3.10+、`ffmpeg` 已加入环境变量 `PATH`。
 
-```powershell
+```bash
 python -m pip install -r .agents/skills/video-tutorial-learner/requirements.txt
 ```
 
 ## 使用方式
 
-### 方式一：直接对话触发（推荐）
-在 Antigravity 中直接把视频链接或本地视频路径发给 Agent，例如：
-> 帮我用 video-tutorial-learner 学习这个教程里的具体操作步骤：`https://www.bilibili.com/video/BV...`
+### 对话触发（推荐）
+直接把视频链接或本地视频路径发给 Agent：
+> 用 `video-tutorial-learner` 学习这个教程里的具体操作步骤：`<视频链接或路径>`
 
-### 方式二：手动命令行调用
+### 命令行调用
 
-```powershell
-# 1. 下载视频并生成带时间戳的字幕稿
+```bash
+# 1. 获取视频并生成带时间戳的字幕稿
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py fetch "<视频链接或本地路径>"
 
-# 2. 按关键时间点精准抽帧（可加 --window 2 同时抓前后 2 秒）
+# 或处理 inbox/ 目录中最新放入的视频
+python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py fetch --inbox
+
+# 2. 按关键时间点精准抽帧（无声录屏可用 --scene-detect）
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py frames <job_id> --timestamps 00:45 01:30 02:15
 
-# 3. 清理临时视频和音频文件，释放磁盘空间
+# 3. 清理临时视频和音频（加 --delete-inbox 可同时删除 inbox 原件）
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py clean <job_id>
 
-# 查看缓存占用与 cookies 状态
+# 查看缓存状态
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py status
 ```
 
-## 抖音等需要登录态的平台
+## 可选配置
 
-将 Edge 导出的 Netscape 格式 Cookie 保存为：
-`.video_learner_cache/cookies.txt`
-
-脚本会自动识别并加载（`.gitignore` 已屏蔽该文件，不会误传到 GitHub）。
+- **自定义缓存目录**：通过环境变量 `VIDEO_SKILL_DATA_DIR` 指定缓存与模型存放路径（默认位于 `.video_learner_cache/`）。
+- **登录态 Cookie**：显式传入 `--cookies <cookies.txt>` 或 `--browser edge` 启用。

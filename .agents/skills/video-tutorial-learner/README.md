@@ -1,10 +1,10 @@
 # Video Tutorial Learner Skill
 
-An Antigravity / Agent Skill for learning software, coding, and workflow tutorials from video links (Bilibili, YouTube, Douyin, etc.) or local videos using a **coarse-to-fine** pipeline:
+An Agent Skill for learning software, coding, and workflow tutorials from video links or local videos using a **coarse-to-fine** pipeline:
 
-1. **Fetch & Transcribe**: Downloads video to a workspace-local cache (keeping your `C:` drive clean) and produces a timestamped Markdown transcript via `faster-whisper`.
-2. **Targeted Keyframes**: The agent reads the cheap pure-text transcript, picks the exact timestamps where concrete UI clicks, configs, or commands appear, and extracts **only** those frames via `ffmpeg`.
-3. **Auto Cleanup**: Deletes temporary `.mp4` / `.wav` files after learning, leaving only lightweight notes and selected `.jpg` keyframes.
+1. **Fetch & Transcribe (`fetch`)**: Extracts audio and produces a timestamped Markdown transcript via `faster-whisper`.
+2. **Targeted Keyframes (`frames`)**: Reads the transcript to locate key UI clicks, configs, or commands and extracts only those frames via `ffmpeg` (also supports `--window` and `--scene-detect`).
+3. **Cleanup (`clean`)**: Removes bulky temporary video/audio files while keeping lightweight transcripts and selected keyframes.
 
 ## Requirements
 
@@ -19,23 +19,14 @@ An Antigravity / Agent Skill for learning software, coding, and workflow tutoria
 
 ```bash
 # 1. Fetch and transcribe
-python scripts/video_pipeline.py fetch "https://www.bilibili.com/video/BV..."
+python scripts/video_pipeline.py fetch "<VIDEO_URL_OR_LOCAL_PATH>"
 
 # 2. Extract targeted keyframes at key moments
 python scripts/video_pipeline.py frames <job_id> --timestamps 00:45 01:30 02:15
 
-# 3. Clean up bulky temporary video files
+# 3. Clean up temporary video/audio files
 python scripts/video_pipeline.py clean <job_id>
 
-# Check cache disk usage
+# Check cache status
 python scripts/video_pipeline.py status
 ```
-
-## Storage & C-Drive Safety
-
-By default, all temporary videos, HuggingFace/Whisper model weights, and outputs are stored in `<workspace>/.video_learner_cache` (or override via `VIDEO_SKILL_DATA_DIR`). Nothing is written to `C:`.
-
-## Cookies (Douyin / Login-Gated Sites)
-
-- Place an exported Netscape-format `cookies.txt` at `<workspace>/.video_learner_cache/cookies.txt` (auto-detected), or pass `--browser edge`.
-- Never commit `cookies.txt` to Git.
