@@ -322,7 +322,15 @@ def wait_for_inbox_video(data_dir: Path, open_url: str | None = None, timeout: i
 
     if open_url:
         if os.name == "nt":
-            subprocess.Popen(["cmd", "/c", "start", "", "msedge", open_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            edge_candidates = [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            ]
+            edge_exe = next((p for p in edge_candidates if os.path.exists(p)), None)
+            if edge_exe:
+                subprocess.Popen([edge_exe, open_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.startfile(open_url)  # type: ignore[attr-defined]
         else:
             import webbrowser
             webbrowser.open(open_url)
