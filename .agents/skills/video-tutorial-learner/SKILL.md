@@ -25,8 +25,8 @@ video tutorials while keeping token usage low and **never filling up the C: driv
 
 ## Storage & C-Drive Protection
 
-- All temporary videos, extracted audio, ASR model weights (`HF_HOME`, `TORCH_HOME`), and job outputs are stored under `VIDEO_SKILL_DATA_DIR` (defaults to `<workspace>/.video_learner_cache` on the current workspace drive, e.g. `D:\muti-agent-work\.video_learner_cache`).
-- After inspecting the keyframes, **always** run `clean` to remove the raw `.mp4`/`.wav` files so disk usage stays tiny (only the Markdown transcript + a handful of `.jpg` keyframes remain).
+- All temporary videos, extracted audio, ASR model weights (`HF_HOME`, `TORCH_HOME`), and job outputs are stored under `VIDEO_SKILL_DATA_DIR` (defaults to `<workspace>/.video_learner_cache`, and automatically falls back to `D:\.video_learner_cache` if invoked from a `C:` workspace on Windows when `D:` exists).
+- After inspecting the keyframes, run `clean` to remove downloaded temporary `.mp4`/`.wav` files so disk usage stays tiny. Original files dropped into `inbox/` are **preserved by default** unless `--delete-inbox` is explicitly passed.
 
 ## Workflow
 
@@ -43,9 +43,9 @@ python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py fetch --i
 ```
 
 Useful optional flags:
-- `--browser edge` — attempt to read cookies directly from Microsoft Edge (helpful for Douyin or 1080p Bilibili; note that on Windows Edge may lock its cookie database while open).
-- `--cookies "<path/to/cookies.txt>"` — use an exported Netscape-format `cookies.txt` (auto-detected if placed at `<data_dir>/cookies.txt`).
-- `--model small` — Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`; default: `small`).
+- `--browser edge` — **opt-in only** (never enabled automatically): read cookies directly from Microsoft Edge.
+- `--cookies "<path/to/cookies.txt>"` — use an exported Netscape-format `cookies.txt` (or place a domain-specific `*_cookies.txt` in `<data_dir>/`).
+- `--model small` — Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`; default: `small`; uses local `<data_dir>/models/whisper-<size>/` offline when present).
 - `--lang zh` — force language (default: auto-detect).
 
 **Anti-bot / CAPTCHA Rule**: If a site (such as Douyin) returns a login wall, slider verification, or CAPTCHA block, **do not** attempt to bypass it. Inform the user to open the site once in Edge / refresh `cookies.txt`, or pass a locally saved video file.
@@ -63,6 +63,8 @@ Run:
 
 ```powershell
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py frames <job_id> --timestamps 00:42 01:18 02:05 03:30
+# For silent screen-recordings or tutorials where speech lags behind UI actions:
+python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py frames <job_id> --scene-detect --max-frames 10
 ```
 
 - Add `--window 2` if a button click or code screen flashes slightly before/after the spoken timestamp (captures `t-2s`, `t`, `t+2s`).
@@ -74,6 +76,8 @@ Once you have extracted and verified all needed keyframes, immediately delete th
 
 ```powershell
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py clean <job_id>
+# Add --delete-inbox only when you explicitly want to delete the original video dropped into inbox/:
+python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py clean <job_id> --delete-inbox
 ```
 
 To check total cache size or prune old jobs:

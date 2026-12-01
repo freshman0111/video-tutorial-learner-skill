@@ -24,12 +24,16 @@ from typing import Iterable
 
 
 def resolve_data_dir() -> Path:
-    """Keep all caches, models, and temp files off C: by defaulting to workspace."""
+    """Keep all caches, models, and temp files off C: whenever a D: drive is available."""
     env_dir = os.environ.get("VIDEO_SKILL_DATA_DIR")
     if env_dir:
         base = Path(os.path.abspath(os.path.expanduser(env_dir)))
     else:
-        base = Path(os.path.abspath(os.path.join(os.getcwd(), ".video_learner_cache")))
+        cwd_abs = os.path.abspath(os.getcwd())
+        if os.name == "nt" and cwd_abs[:2].upper() == "C:" and os.path.exists("D:\\"):
+            base = Path(os.path.abspath("D:\\.video_learner_cache"))
+        else:
+            base = Path(os.path.abspath(os.path.join(cwd_abs, ".video_learner_cache")))
     base.mkdir(parents=True, exist_ok=True)
     return base
 
@@ -345,20 +349,17 @@ def cmd_fetch(args: argparse.Namespace, data_dir: Path) -> None:
             "is_inbox_source": is_inbox,
         }
     else:
-        browser = args.browser
-        if not browser and "douyin.com" in source.lower() and not args.cookies:
-            # Prefer cookies.txt / *_cookies.txt if present; otherwise try edge automatically
-            if not find_default_cookies(data_dir, source):
-                browser = "edge"
+        # Browser cookie access is strictly opt-in via --browser (never implicit)
         video_path, meta = download_video(
             url=source,
             job_dir=job_dir,
             data_dir=data_dir,
             cookies_file=args.cookies,
-            browser=browser,
+            browser=args.browser,
             max_height=args.max_height,
         )
         meta["is_local_source"] = False
+        meta["is_inbox_source"] = False
 
     audio_path = job_dir / "audio.wav"
     extract_audio(video_path, audio_path)
@@ -449,26 +450,45 @@ def cmd_frames(args: argparse.Namespace, data_dir: Path) -> None:
     frames_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg = find_ffmpeg()
 
-    targets = expand_timestamps(args.timestamps, args.window)
     extracted: list[dict] = []
-    for idx, sec in enumerate(targets, start=1):
-        ts_label = format_ts(sec).replace(":", "-")
-        out_img = frames_dir / f"frame_{idx:02d}_{ts_label}.jpg"
+    if args.scene_detect:
+        pattern = str(frames_dir / "scene_%02d.jpg")
         res = run_cmd([
             ffmpeg,
             "-y",
-            "-ss", f"{sec:.2f}",
             "-i", str(video_path),
-            "-vframes", "1",
+            "-vf", f"select='gt(scene,{args.scene_threshold})'",
+            "-vsync", "vfr",
+            "-frames:v", str(args.max_frames),
             "-q:v", "2",
-            str(out_img),
+            pattern,
         ])
-        if res.returncode == 0 and out_img.exists():
-            extracted.append({
-                "timestamp": format_ts(sec),
-                "seconds": sec,
-                "path": str(out_img),
-            })
+        if res.returncode != 0:
+            raise RuntimeError(f"ffmpeg scene detection failed:\n{res.stderr}")
+        for img in sorted(frames_dir.glob("scene_*.jpg")):
+            extracted.append({"timestamp": "scene", "seconds": None, "path": str(img)})
+    else:
+        if not args.timestamps:
+            raise RuntimeError("Provide --timestamps or pass --scene-detect.")
+        targets = expand_timestamps(args.timestamps, args.window)
+        for idx, sec in enumerate(targets, start=1):
+            ts_label = format_ts(sec).replace(":", "-")
+            out_img = frames_dir / f"frame_{idx:02d}_{ts_label}.jpg"
+            res = run_cmd([
+                ffmpeg,
+                "-y",
+                "-ss", f"{sec:.2f}",
+                "-i", str(video_path),
+                "-vframes", "1",
+                "-q:v", "2",
+                str(out_img),
+            ])
+            if res.returncode == 0 and out_img.exists():
+                extracted.append({
+                    "timestamp": format_ts(sec),
+                    "seconds": sec,
+                    "path": str(out_img),
+                })
 
     print(json.dumps({
         "status": "ok",
@@ -484,7 +504,7 @@ def dir_size_bytes(path: Path) -> int:
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
 
 
-def clean_job_temp(job_dir: Path) -> int:
+def clean_job_temp(job_dir: Path, delete_inbox: bool = False) -> int:
     freed = 0
     meta_path = job_dir / "metadata.json"
     is_local = False
@@ -500,13 +520,14 @@ def clean_job_temp(job_dir: Path) -> int:
         except Exception:
             pass
 
-    if is_inbox and source_video and source_video.exists() and source_video.is_file():
+    # Only delete original inbox videos when --delete-inbox is explicitly passed
+    if delete_inbox and is_inbox and source_video and source_video.exists() and source_video.is_file():
         freed += source_video.stat().st_size
         source_video.unlink()
 
     for p in job_dir.iterdir():
         if p.is_file() and p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".flv", ".wav", ".m4a", ".part"}:
-            if is_local:
+            if is_local or (is_inbox and not delete_inbox):
                 continue
             freed += p.stat().st_size
             p.unlink()
@@ -521,12 +542,12 @@ def cmd_clean(args: argparse.Namespace, data_dir: Path) -> None:
     if args.all_temp and jobs_root.exists():
         for jdir in jobs_root.iterdir():
             if jdir.is_dir():
-                freed += clean_job_temp(jdir)
+                freed += clean_job_temp(jdir, delete_inbox=args.delete_inbox)
                 cleaned_jobs.append(jdir.name)
     elif args.job_id:
         jdir = jobs_root / args.job_id
         if jdir.exists():
-            freed += clean_job_temp(jdir)
+            freed += clean_job_temp(jdir, delete_inbox=args.delete_inbox)
             cleaned_jobs.append(args.job_id)
     else:
         raise RuntimeError("Specify a <job_id> or pass --all-temp.")
@@ -580,14 +601,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--lang", default=None, help="Optional language code (e.g. zh, en). Auto-detect if omitted.")
     p_fetch.add_argument("--max-height", type=int, default=720, help="Max video height to download (default: 720).")
 
-    p_frames = sub.add_parser("frames", help="Extract targeted keyframes at specific timestamps.")
+    p_frames = sub.add_parser("frames", help="Extract targeted keyframes at specific timestamps or scene changes.")
     p_frames.add_argument("job_id", help="Job ID returned by fetch.")
-    p_frames.add_argument("--timestamps", nargs="+", required=True, help="Timestamps (MM:SS, HH:MM:SS, or seconds).")
+    p_frames.add_argument("--timestamps", nargs="+", default=None, help="Timestamps (MM:SS, HH:MM:SS, or seconds).")
     p_frames.add_argument("--window", type=float, default=0.0, help="Optional +/- seconds around each timestamp.")
+    p_frames.add_argument("--scene-detect", action="store_true", help="Auto-detect UI/scene changes for silent tutorials.")
+    p_frames.add_argument("--scene-threshold", type=float, default=0.35, help="Scene change threshold 0..1 (default: 0.35).")
+    p_frames.add_argument("--max-frames", type=int, default=12, help="Max frames for --scene-detect (default: 12).")
 
     p_clean = sub.add_parser("clean", help="Delete bulky temporary video/audio files.")
     p_clean.add_argument("job_id", nargs="?", help="Specific job ID to clean.")
     p_clean.add_argument("--all-temp", action="store_true", help="Clean temporary video/audio across all jobs.")
+    p_clean.add_argument("--delete-inbox", action="store_true", help="Also delete original video files dropped in inbox/.")
 
     sub.add_parser("status", help="Show cache directory location and disk usage.")
     return parser
