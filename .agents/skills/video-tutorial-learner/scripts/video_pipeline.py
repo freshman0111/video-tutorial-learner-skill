@@ -299,27 +299,50 @@ def transcribe_audio(
     return segments, asr_info
 
 
+def resolve_inbox_latest(data_dir: Path) -> Path:
+    inbox = data_dir / "inbox"
+    inbox.mkdir(parents=True, exist_ok=True)
+    exts = {".mp4", ".mkv", ".webm", ".mov", ".flv", ".m4v"}
+    files = [p for p in inbox.iterdir() if p.is_file() and p.suffix.lower() in exts]
+    if not files:
+        raise RuntimeError(f"No video files found in inbox: {inbox}")
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return files[0]
+
+
 def cmd_fetch(args: argparse.Namespace, data_dir: Path) -> None:
-    source = args.source.strip()
+    if args.inbox:
+        source_path = resolve_inbox_latest(data_dir)
+        source = str(source_path)
+    elif args.source:
+        source = args.source.strip()
+    else:
+        raise RuntimeError("Provide a video URL/path or pass --inbox to process the newest video in inbox/.")
+
     job_id = args.job_id or make_job_id(source)
     job_dir = data_dir / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
     is_url = bool(re.match(r"^https?://", source, re.IGNORECASE))
     is_local = False
+    is_inbox = bool(args.inbox)
     if not is_url:
         local_candidate = Path(source)
         is_local = local_candidate.exists() and local_candidate.is_file()
+        inbox_dir = Path(os.path.abspath(str(data_dir / "inbox")))
+        if is_local and Path(os.path.abspath(source)).parent == inbox_dir:
+            is_inbox = True
 
     if is_local:
         video_path = Path(os.path.abspath(source))
         meta = {
             "title": video_path.stem,
-            "uploader": "local",
+            "uploader": "inbox" if is_inbox else "local",
             "duration": 0,
             "webpage_url": str(video_path),
-            "extractor": "local",
-            "is_local_source": True,
+            "extractor": "inbox" if is_inbox else "local",
+            "is_local_source": not is_inbox,
+            "is_inbox_source": is_inbox,
         }
     else:
         browser = args.browser
@@ -465,12 +488,21 @@ def clean_job_temp(job_dir: Path) -> int:
     freed = 0
     meta_path = job_dir / "metadata.json"
     is_local = False
+    is_inbox = False
+    source_video: Path | None = None
     if meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
             is_local = bool(meta.get("is_local_source", False))
+            is_inbox = bool(meta.get("is_inbox_source", False))
+            if meta.get("video_path"):
+                source_video = Path(meta["video_path"])
         except Exception:
             pass
+
+    if is_inbox and source_video and source_video.exists() and source_video.is_file():
+        freed += source_video.stat().st_size
+        source_video.unlink()
 
     for p in job_dir.iterdir():
         if p.is_file() and p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov", ".flv", ".wav", ".m4a", ".part"}:
@@ -538,8 +570,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Coarse-to-fine video tutorial learning pipeline.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_fetch = sub.add_parser("fetch", help="Download video (or read local file) and transcribe with timestamps.")
-    p_fetch.add_argument("source", help="Video URL (Bilibili/YouTube/Douyin/etc.) or local video path.")
+    p_fetch = sub.add_parser("fetch", help="Download video (or read local/inbox file) and transcribe with timestamps.")
+    p_fetch.add_argument("source", nargs="?", help="Video URL (Bilibili/YouTube/etc.) or local video path.")
+    p_fetch.add_argument("--inbox", action="store_true", help="Process the newest video dropped into .video_learner_cache/inbox/ (auto-deleted on clean).")
     p_fetch.add_argument("--job-id", help="Optional custom job ID.")
     p_fetch.add_argument("--browser", help="Browser name for yt-dlp --cookies-from-browser (e.g. edge, chrome).")
     p_fetch.add_argument("--cookies", help="Path to Netscape-format cookies.txt.")

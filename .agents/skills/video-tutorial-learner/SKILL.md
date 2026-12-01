@@ -38,6 +38,8 @@ Run:
 
 ```powershell
 python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py fetch "<VIDEO_URL_OR_LOCAL_PATH>"
+# Or process the newest Douyin/local video dropped into .video_learner_cache/inbox/ (auto-deleted on clean):
+python .agents/skills/video-tutorial-learner/scripts/video_pipeline.py fetch --inbox
 ```
 
 Useful optional flags:
