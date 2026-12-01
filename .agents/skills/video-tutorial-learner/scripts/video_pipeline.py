@@ -96,6 +96,32 @@ def run_cmd(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProc
     )
 
 
+def find_default_cookies(data_dir: Path, url: str = "") -> Path | None:
+    """Auto-detect cookies.txt or domain-specific *_cookies.txt in data_dir."""
+    exact = data_dir / "cookies.txt"
+    if exact.exists():
+        return exact
+    url_lower = url.lower()
+    candidates = sorted(data_dir.glob("*cookies*.txt"))
+    for c in candidates:
+        name = c.name.lower()
+        if "douyin" in url_lower and "douyin" in name:
+            return c
+        if "bilibili" in url_lower and "bilibili" in name:
+            return c
+        if ("youtube" in url_lower or "youtu.be" in url_lower) and "youtube" in name:
+            return c
+    return candidates[0] if candidates else None
+
+
+def find_ytdlp_bin(data_dir: Path) -> str | None:
+    """Prefer a standalone yt-dlp binary in data_dir/bin or PATH over older Python yt_dlp."""
+    local_bin = data_dir / "bin" / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
+    if local_bin.exists():
+        return str(local_bin)
+    return shutil.which("yt-dlp")
+
+
 def download_video(
     url: str,
     job_dir: Path,
@@ -104,42 +130,76 @@ def download_video(
     browser: str | None = None,
     max_height: int = 720,
 ) -> tuple[Path, dict]:
-    try:
-        import yt_dlp  # type: ignore
-    except ImportError as exc:
-        raise RuntimeError(
-            "yt-dlp is not installed. Run: pip install -r requirements.txt"
-        ) from exc
-
     out_tmpl = str(job_dir / "source.%(ext)s")
-    ydl_opts: dict = {
-        "outtmpl": out_tmpl,
-        "format": f"bv*[height<={max_height}]+ba/b[height<={max_height}]/b",
-        "merge_output_format": "mp4",
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-    }
-
-    default_cookies = data_dir / "cookies.txt"
+    fmt = f"bv*[height<={max_height}]+ba/b[height<={max_height}]/b"
+    default_cookies = find_default_cookies(data_dir, url)
+    resolved_cookies: str | None = None
     if cookies_file:
-        ydl_opts["cookiefile"] = os.path.abspath(os.path.expanduser(cookies_file))
-    elif default_cookies.exists():
-        ydl_opts["cookiefile"] = str(default_cookies)
-    elif browser:
-        ydl_opts["cookiesfrombrowser"] = (browser,)
+        resolved_cookies = os.path.abspath(os.path.expanduser(cookies_file))
+    elif default_cookies and default_cookies.exists():
+        resolved_cookies = str(default_cookies)
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-    except Exception as exc:
-        msg = str(exc)
-        hint = (
-            "If this is Douyin or a login-gated site, ensure you are logged in with Edge "
-            "and try passing --cookies <cookies.txt> (or close Edge and retry --browser edge). "
-            "If a CAPTCHA/verification gate is shown, complete it manually in your browser."
-        )
-        raise RuntimeError(f"Download failed: {msg}\nHint: {hint}") from exc
+    hint = (
+        "If this is Douyin or a login-gated site, ensure you are logged in with Edge "
+        "and try passing --cookies <cookies.txt> (or close Edge and retry --browser edge). "
+        "If a CAPTCHA/verification gate is shown, complete it manually in your browser."
+    )
+
+    ytdlp_bin = find_ytdlp_bin(data_dir)
+    info: dict = {}
+
+    if ytdlp_bin:
+        cmd = [
+            ytdlp_bin,
+            "--no-playlist",
+            "--write-info-json",
+            "--merge-output-format", "mp4",
+            "-f", fmt,
+            "-o", out_tmpl,
+        ]
+        if resolved_cookies:
+            cmd.extend(["--cookies", resolved_cookies])
+        elif browser:
+            cmd.extend(["--cookies-from-browser", browser])
+        cmd.append(url)
+
+        res = run_cmd(cmd)
+        if res.returncode != 0:
+            err_text = (res.stderr or res.stdout or "").strip()
+            raise RuntimeError(f"Download failed (yt-dlp binary):\n{err_text}\nHint: {hint}")
+
+        info_files = list(job_dir.glob("source.*.info.json")) + list(job_dir.glob("source.info.json"))
+        if info_files:
+            try:
+                info = json.loads(info_files[0].read_text(encoding="utf-8-sig"))
+            except Exception:
+                info = {}
+    else:
+        try:
+            import yt_dlp  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError(
+                "yt-dlp is not installed. Run: pip install -r requirements.txt"
+            ) from exc
+
+        ydl_opts: dict = {
+            "outtmpl": out_tmpl,
+            "format": fmt,
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+        }
+        if resolved_cookies:
+            ydl_opts["cookiefile"] = resolved_cookies
+        elif browser:
+            ydl_opts["cookiesfrombrowser"] = (browser,)
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=True) or {}
+        except Exception as exc:
+            raise RuntimeError(f"Download failed: {exc}\nHint: {hint}") from exc
 
     # Locate the downloaded video file
     candidates = sorted(
@@ -236,8 +296,11 @@ def cmd_fetch(args: argparse.Namespace, data_dir: Path) -> None:
     job_dir = data_dir / "jobs" / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
-    local_candidate = Path(source)
-    is_local = local_candidate.exists() and local_candidate.is_file()
+    is_url = bool(re.match(r"^https?://", source, re.IGNORECASE))
+    is_local = False
+    if not is_url:
+        local_candidate = Path(source)
+        is_local = local_candidate.exists() and local_candidate.is_file()
 
     if is_local:
         video_path = Path(os.path.abspath(source))
@@ -252,8 +315,8 @@ def cmd_fetch(args: argparse.Namespace, data_dir: Path) -> None:
     else:
         browser = args.browser
         if not browser and "douyin.com" in source.lower() and not args.cookies:
-            # Prefer cookies.txt if present; otherwise try edge automatically
-            if not (data_dir / "cookies.txt").exists():
+            # Prefer cookies.txt / *_cookies.txt if present; otherwise try edge automatically
+            if not find_default_cookies(data_dir, source):
                 browser = "edge"
         video_path, meta = download_video(
             url=source,
@@ -457,7 +520,7 @@ def cmd_status(data_dir: Path) -> None:
         "models_mb": round(dir_size_bytes(models_dir) / (1024 * 1024), 2),
         "tmp_mb": round(dir_size_bytes(tmp_dir) / (1024 * 1024), 2),
         "total_mb": round(dir_size_bytes(data_dir) / (1024 * 1024), 2),
-        "cookies_txt_present": (data_dir / "cookies.txt").exists(),
+        "cookies_txt_present": find_default_cookies(data_dir) is not None,
     }, ensure_ascii=False, indent=2))
 
 
